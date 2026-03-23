@@ -1,0 +1,17 @@
+# OCI credentials and keys
+*.pem
+oci_config
+oci.env
+
+# Generated files
+INSTANCE_CREATED
+*.log
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# OS
+.DS_Store

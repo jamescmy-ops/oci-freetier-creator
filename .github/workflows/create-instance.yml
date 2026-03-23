@@ -1,0 +1,83 @@
+name: Create OCI Instance
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch: {}
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  UPSTREAM_REPO: https://github.com/mohankumarpaluru/oracle-freetier-instance-creation.git
+  UPSTREAM_COMMIT: 07ba61fc38f3c95fbbc8c7f6a34eb5974cdf5e1b
+  TOOL_DIR: /tmp/oci-tool
+
+jobs:
+  attempt:
+    runs-on: ubuntu-latest
+    if: vars.INSTANCE_CREATED != 'true'
+    timeout-minutes: 7
+
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Clone upstream tool (pinned commit)
+        run: |
+          git clone "$UPSTREAM_REPO" "$TOOL_DIR"
+          cd "$TOOL_DIR" && git checkout "$UPSTREAM_COMMIT"
+
+      - name: Install dependencies
+        run: pip install -r "$TOOL_DIR/requirements.txt"
+
+      - name: Reconstruct config files
+        run: bash scripts/run-attempt.sh all
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_API_PRIVATE_KEY: ${{ secrets.OCI_API_PRIVATE_KEY }}
+          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+          OCT_FREE_AD: ${{ secrets.OCT_FREE_AD }}
+          DISPLAY_NAME: ${{ secrets.DISPLAY_NAME }}
+
+      - name: Attempt instance creation
+        working-directory: /tmp/oci-tool
+        run: timeout 300 python main.py || true
+
+      - name: Check for success
+        id: check
+        working-directory: /tmp/oci-tool
+        run: |
+          if [ -f INSTANCE_CREATED ]; then
+            echo "Instance created successfully!"
+            cat INSTANCE_CREATED
+            echo "created=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Instance not yet created. Will retry on next scheduled run."
+          fi
+
+      - name: Mark instance created (set repo variable)
+        if: steps.check.outputs.created == 'true'
+        run: |
+          gh api --method PATCH "/repos/${{ github.repository }}/actions/variables/INSTANCE_CREATED" \
+            -f name='INSTANCE_CREATED' -f value='true' || \
+          gh api --method POST "/repos/${{ github.repository }}/actions/variables" \
+            -f name='INSTANCE_CREATED' -f value='true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Disable workflow on success
+        if: steps.check.outputs.created == 'true'
+        run: |
+          gh workflow disable "Create OCI Instance" --repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
